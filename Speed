@@ -1,11 +1,11 @@
---// Auto List Replay v5.6 (filter hanya item yang sama dengan template)
+--// Auto List Replay v5.7 (hook ringan + filter item sama dengan template)
 local Players = game:GetService("Players")
 local VirtualUser = game:GetService("VirtualUser")
 local lp = Players.LocalPlayer
 local pg = lp:WaitForChild("PlayerGui")
 
 local template = nil
-local sig = nil -- sidik jari item (dari Put on Sale manual)
+local sig = nil
 local running = false
 local auto = false
 local startToken, autoToken = 0, 0
@@ -65,7 +65,7 @@ local function btn(t, x, y, w, col, parent)
 end
 
 mk("TextLabel", {Size = UDim2.new(1, -40, 0, 28), Position = UDim2.new(0, 8, 0, 0),
-    BackgroundTransparency = 1, Text = "Auto List Replay v5.6", TextColor3 = Color3.new(1, 1, 1),
+    BackgroundTransparency = 1, Text = "Auto List Replay v5.7", TextColor3 = Color3.new(1, 1, 1),
     Font = Enum.Font.GothamBold, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left}, main)
 local bMin = btn("-", 226, 2, 28, Color3.fromRGB(90, 90, 130), main)
 bMin.Size = UDim2.new(0, 28, 0, 24)
@@ -123,7 +123,6 @@ end)
 bAfk.MouseButton1Click:Connect(function() antiAfk = not antiAfk end)
 
 --========== SIDIK JARI ITEM ==========
--- gabungan gambar / model 3D di dalam slot, dipakai untuk membedakan jenis item
 local function sigOf(obj)
     local parts = {}
     local function add(o)
@@ -148,7 +147,29 @@ local function isIdName(n)
     return #n == 20 and n:match("^%x+$") ~= nil
 end
 
---========== HOOK: rekam template + sidik jari ==========
+-- cache sidik jari tiap ID (diisi berkala di thread executor, bukan di hook)
+-- supaya sidik jari tetap ada walau slot hilang dari UI setelah dijual
+local sigCache = {}
+task.spawn(function()
+    while gui.Parent do
+        pcall(function()
+            local n = 0
+            for _, o in ipairs(pg:GetDescendants()) do
+                if o:IsA("GuiObject") and isIdName(o.Name) and not o:IsDescendantOf(gui) then
+                    local s = sigOf(o)
+                    if s then sigCache[o.Name] = s end
+                    n += 1
+                    if n % 40 == 0 then task.wait() end
+                end
+            end
+        end)
+        task.wait(3)
+    end
+end)
+
+--========== HOOK: rekam template (ringan, tanpa scan UI) ==========
+local pendingId = nil
+
 local old
 old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
     local m = getnamecallmethod()
@@ -162,26 +183,39 @@ old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
             for k, v in pairs(inner) do copy[k] = v end
             template = {remote = self, t = copy, wrapped = (inner ~= t)}
             sent[inner[4]] = true
-            -- ambil sidik jari slot item yang sedang dijual (masih ada saat hook berjalan)
-            local newSig
-            pcall(function()
-                for _, o in ipairs(pg:GetDescendants()) do
-                    if o.Name == inner[4] and o:IsA("GuiObject") then
-                        newSig = sigOf(o)
-                        if newSig then break end
-                    end
-                end
-            end)
-            sig = newSig
-            if sig then
-                setStatus("Template terekam (" .. tostring(inner[3]) .. ") + sidik jari item. Tekan Scan ID.")
-            else
-                setStatus("Template terekam, tapi slot item tidak ditemukan.\nRejoin lalu ulangi Put on Sale manual.")
-            end
+            pendingId = inner[4]
         end
     end
     return old(self, ...)
 end))
+
+-- dijalankan di thread executor, bukan di hook
+task.spawn(function()
+    while gui.Parent do
+        if pendingId then
+            local id = pendingId
+            pendingId = nil
+            local newSig = sigCache[id]
+            if not newSig then
+                pcall(function()
+                    for _, o in ipairs(pg:GetDescendants()) do
+                        if o.Name == id and o:IsA("GuiObject") then
+                            newSig = sigOf(o)
+                            if newSig then break end
+                        end
+                    end
+                end)
+            end
+            if newSig then
+                sig = newSig
+                setStatus("Template terekam + sidik jari item. Tekan Scan ID.")
+            else
+                setStatus("Template terekam, tapi sidik jari tidak didapat.\nUlangi Put on Sale manual (tunggu 3 detik setelah membuka menu).")
+            end
+        end
+        task.wait(0.1)
+    end
+end)
 
 --========== COUNTER "x/10" (berdasarkan judul "Units For Sale") ==========
 local counterLabel = nil
@@ -221,9 +255,7 @@ local function findCounter()
     local best, bestDist
     for _, o in ipairs(pg:GetDescendants()) do
         if not o:IsDescendantOf(gui) and parseCounter(o) and fullyVisible(o) then
-            if not anchor then
-                return o
-            end
+            if not anchor then return o end
             local d = (o.AbsolutePosition - anchor.AbsolutePosition).Magnitude
             if not bestDist or d < bestDist then best, bestDist = o, d end
         end
@@ -249,9 +281,10 @@ local function collectIds()
         if not seen[id] then seen[id] = true; ids[#ids + 1] = id end
     end
     totalSeen, matchedCount = 0, 0
-    if not sig then return ids end -- tanpa sidik jari: hanya ID manual, aman
+    if not sig then return ids end
     for _, o in ipairs(pg:GetDescendants()) do
-        if o:IsA("GuiObject") and isIdName(o.Name) and not seen[o.Name] then
+        if o:IsA("GuiObject") and isIdName(o.Name) and not seen[o.Name]
+            and not o:IsDescendantOf(gui) then
             totalSeen += 1
             if sigOf(o) == sig then
                 seen[o.Name] = true
