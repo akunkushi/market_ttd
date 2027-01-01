@@ -1,4 +1,4 @@
---// Auto List Replay v5.7 (hook ringan + filter item sama dengan template)
+--// Auto List Replay v5.9 (Reset ID menghapus template + sidik jari, START/AUTO otomatis OFF)
 local Players = game:GetService("Players")
 local VirtualUser = game:GetService("VirtualUser")
 local lp = Players.LocalPlayer
@@ -65,7 +65,7 @@ local function btn(t, x, y, w, col, parent)
 end
 
 mk("TextLabel", {Size = UDim2.new(1, -40, 0, 28), Position = UDim2.new(0, 8, 0, 0),
-    BackgroundTransparency = 1, Text = "Auto List Replay v5.7", TextColor3 = Color3.new(1, 1, 1),
+    BackgroundTransparency = 1, Text = "Auto List Replay v5.9", TextColor3 = Color3.new(1, 1, 1),
     Font = Enum.Font.GothamBold, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left}, main)
 local bMin = btn("-", 226, 2, 28, Color3.fromRGB(90, 90, 130), main)
 bMin.Size = UDim2.new(0, 28, 0, 24)
@@ -74,8 +74,9 @@ lbl("Harga", 32);      local priceB = box("7000", 32)
 lbl("Delay (s)", 60);  local delayB = box("3", 60)
 lbl("Max slot", 88);   local maxB = box("10", 88)
 lbl("ID manual", 116); local idsB = box("", 116)
-local bScan = btn("Scan ID", 10, 148, 115)
-local bTest = btn("Test 1x", 135, 148, 115)
+local bScan  = btn("Scan ID", 10, 148, 76)
+local bTest  = btn("Test 1x", 90, 148, 76)
+local bReset = btn("RESET ID", 170, 148, 80, Color3.fromRGB(170, 90, 40))
 local bRun  = btn("START (tunggu slot)", 10, 182, 240, Color3.fromRGB(0, 150, 70))
 local bAuto = btn("AUTO REFILL: OFF", 10, 216, 240, Color3.fromRGB(120, 80, 200))
 local bAfk  = btn("ANTI AFK: ON", 10, 250, 240, Color3.fromRGB(0, 140, 100))
@@ -147,8 +148,6 @@ local function isIdName(n)
     return #n == 20 and n:match("^%x+$") ~= nil
 end
 
--- cache sidik jari tiap ID (diisi berkala di thread executor, bukan di hook)
--- supaya sidik jari tetap ada walau slot hilang dari UI setelah dijual
 local sigCache = {}
 task.spawn(function()
     while gui.Parent do
@@ -189,7 +188,6 @@ old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
     return old(self, ...)
 end))
 
--- dijalankan di thread executor, bukan di hook
 task.spawn(function()
     while gui.Parent do
         if pendingId then
@@ -316,7 +314,7 @@ local function fire(id)
     return true
 end
 
---========== LOOP ISI SLOT (berhenti hanya manual) ==========
+--========== LOOP ISI SLOT (berhenti hanya manual / reset) ==========
 local function fillLoop(isActive)
     local sentCount = 0
     while isActive() do
@@ -336,6 +334,7 @@ local function fillLoop(isActive)
                     setStatus(("Slot kosong (%d/%d) tapi tidak ada ID item yang cocok. Menunggu..."):format(cur, limit))
                     task.wait(3)
                 else
+                    if not isActive() then break end
                     if not fire(id) then
                         task.wait(2)
                     else
@@ -349,6 +348,17 @@ local function fillLoop(isActive)
             end
         end
     end
+end
+
+--========== UI STATE START / AUTO ==========
+local function setRunUI(on)
+    bRun.Text = on and "STOP" or "START (tunggu slot)"
+    bRun.BackgroundColor3 = on and Color3.fromRGB(200, 50, 50) or Color3.fromRGB(0, 150, 70)
+end
+
+local function setAutoUI(on)
+    bAuto.Text = on and "AUTO REFILL: ON" or "AUTO REFILL: OFF"
+    bAuto.BackgroundColor3 = on and Color3.fromRGB(0, 160, 190) or Color3.fromRGB(120, 80, 200)
 end
 
 --========== TOMBOL ==========
@@ -366,6 +376,23 @@ bScan.MouseButton1Click:Connect(function()
         :format(matchedCount, totalSeen + matchedCount, fresh, cinfo))
 end)
 
+-- RESET ID: matikan START & AUTO REFILL, hapus template, sidik jari, daftar terkirim, cache, ID manual
+bReset.MouseButton1Click:Connect(function()
+    running = false; startToken += 1; setRunUI(false)
+    auto = false; autoToken += 1; setAutoUI(false)
+
+    local n = 0
+    for k in pairs(sent) do sent[k] = nil; n += 1 end
+    for k in pairs(sigCache) do sigCache[k] = nil end
+    template = nil
+    sig = nil
+    pendingId = nil
+    idsB.Text = ""
+    totalSeen, matchedCount = 0, 0
+    task.wait(0.3) -- beri waktu loop lama berhenti sebelum status ditulis
+    setStatus(("Semua direset (%d ID terkirim dihapus).\nSTART & AUTO REFILL dimatikan.\nTemplate & sidik jari dihapus.\nTunggu 3 detik, lalu Put on Sale 1x manual lagi."):format(n))
+end)
+
 bTest.MouseButton1Click:Connect(function()
     local id = nextId()
     if not id then setStatus("Tidak ada ID item yang cocok. Scan ID dulu."); return end
@@ -374,11 +401,6 @@ bTest.MouseButton1Click:Connect(function()
         setStatus("Test terkirim: " .. id .. "\nCek apakah masuk marketplace.")
     end
 end)
-
-local function setRunUI(on)
-    bRun.Text = on and "STOP" or "START (tunggu slot)"
-    bRun.BackgroundColor3 = on and Color3.fromRGB(200, 50, 50) or Color3.fromRGB(0, 150, 70)
-end
 
 bRun.MouseButton1Click:Connect(function()
     if running then
@@ -397,11 +419,6 @@ bRun.MouseButton1Click:Connect(function()
         fillLoop(function() return running and startToken == my end)
     end)
 end)
-
-local function setAutoUI(on)
-    bAuto.Text = on and "AUTO REFILL: ON" or "AUTO REFILL: OFF"
-    bAuto.BackgroundColor3 = on and Color3.fromRGB(0, 160, 190) or Color3.fromRGB(120, 80, 200)
-end
 
 bAuto.MouseButton1Click:Connect(function()
     if auto then
