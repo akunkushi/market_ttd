@@ -1,17 +1,18 @@
---// Auto List Replay v5.2 (tanpa pengaman, berhenti hanya manual)
+--// Auto List Replay v5.6 (filter hanya item yang sama dengan template)
 local Players = game:GetService("Players")
 local VirtualUser = game:GetService("VirtualUser")
 local lp = Players.LocalPlayer
 local pg = lp:WaitForChild("PlayerGui")
 
 local template = nil
+local sig = nil -- sidik jari item (dari Put on Sale manual)
 local running = false
 local auto = false
 local startToken, autoToken = 0, 0
 local sent = {}
 local antiAfk = true
 local afkCount = 0
-local status = "Lakukan Put on Sale 1x manual dulu untuk merekam"
+local status = "Lakukan Put on Sale 1x manual dulu (item yang mau dijual otomatis)"
 local function setStatus(s) status = s end
 
 pcall(function()
@@ -64,7 +65,7 @@ local function btn(t, x, y, w, col, parent)
 end
 
 mk("TextLabel", {Size = UDim2.new(1, -40, 0, 28), Position = UDim2.new(0, 8, 0, 0),
-    BackgroundTransparency = 1, Text = "Auto List Replay v5.2", TextColor3 = Color3.new(1, 1, 1),
+    BackgroundTransparency = 1, Text = "Auto List Replay v5.6", TextColor3 = Color3.new(1, 1, 1),
     Font = Enum.Font.GothamBold, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left}, main)
 local bMin = btn("-", 226, 2, 28, Color3.fromRGB(90, 90, 130), main)
 bMin.Size = UDim2.new(0, 28, 0, 24)
@@ -121,7 +122,33 @@ task.spawn(function()
 end)
 bAfk.MouseButton1Click:Connect(function() antiAfk = not antiAfk end)
 
---========== HOOK: rekam template ==========
+--========== SIDIK JARI ITEM ==========
+-- gabungan gambar / model 3D di dalam slot, dipakai untuk membedakan jenis item
+local function sigOf(obj)
+    local parts = {}
+    local function add(o)
+        if o:IsA("ImageLabel") or o:IsA("ImageButton") then
+            if o.Image ~= "" then parts[#parts + 1] = "I:" .. o.Image end
+        elseif o:IsA("ViewportFrame") then
+            for _, d in ipairs(o:GetDescendants()) do
+                if d:IsA("Model") or d:IsA("MeshPart") then
+                    parts[#parts + 1] = "V:" .. d.Name
+                end
+            end
+        end
+    end
+    add(obj)
+    for _, d in ipairs(obj:GetDescendants()) do add(d) end
+    if #parts == 0 then return nil end
+    table.sort(parts)
+    return table.concat(parts, "|")
+end
+
+local function isIdName(n)
+    return #n == 20 and n:match("^%x+$") ~= nil
+end
+
+--========== HOOK: rekam template + sidik jari ==========
 local old
 old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
     local m = getnamecallmethod()
@@ -135,7 +162,22 @@ old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
             for k, v in pairs(inner) do copy[k] = v end
             template = {remote = self, t = copy, wrapped = (inner ~= t)}
             sent[inner[4]] = true
-            setStatus("Template terekam (" .. tostring(inner[3]) .. "). Tekan Scan ID.")
+            -- ambil sidik jari slot item yang sedang dijual (masih ada saat hook berjalan)
+            local newSig
+            pcall(function()
+                for _, o in ipairs(pg:GetDescendants()) do
+                    if o.Name == inner[4] and o:IsA("GuiObject") then
+                        newSig = sigOf(o)
+                        if newSig then break end
+                    end
+                end
+            end)
+            sig = newSig
+            if sig then
+                setStatus("Template terekam (" .. tostring(inner[3]) .. ") + sidik jari item. Tekan Scan ID.")
+            else
+                setStatus("Template terekam, tapi slot item tidak ditemukan.\nRejoin lalu ulangi Put on Sale manual.")
+            end
         end
     end
     return old(self, ...)
@@ -198,16 +240,24 @@ local function getCounter()
     if counterLabel then return parseCounter(counterLabel) end
 end
 
---========== ID ==========
+--========== ID (hanya item yang sidik jarinya sama) ==========
+local totalSeen, matchedCount = 0, 0
+
 local function collectIds()
     local ids, seen = {}, {}
     for id in idsB.Text:gmatch("[%w]+") do
         if not seen[id] then seen[id] = true; ids[#ids + 1] = id end
     end
+    totalSeen, matchedCount = 0, 0
+    if not sig then return ids end -- tanpa sidik jari: hanya ID manual, aman
     for _, o in ipairs(pg:GetDescendants()) do
-        local n = o.Name
-        if #n == 20 and n:match("^%x+$") and not seen[n] then
-            seen[n] = true; ids[#ids + 1] = n
+        if o:IsA("GuiObject") and isIdName(o.Name) and not seen[o.Name] then
+            totalSeen += 1
+            if sigOf(o) == sig then
+                seen[o.Name] = true
+                ids[#ids + 1] = o.Name
+                matchedCount += 1
+            end
         end
     end
     return ids
@@ -233,7 +283,7 @@ local function fire(id)
     return true
 end
 
---========== LOOP ISI SLOT (tanpa pengaman, berhenti hanya manual) ==========
+--========== LOOP ISI SLOT (berhenti hanya manual) ==========
 local function fillLoop(isActive)
     local sentCount = 0
     while isActive() do
@@ -250,7 +300,7 @@ local function fillLoop(isActive)
             else
                 local id = nextId()
                 if not id then
-                    setStatus(("Slot kosong (%d/%d) tapi tidak ada ID crate baru. Menunggu..."):format(cur, limit))
+                    setStatus(("Slot kosong (%d/%d) tapi tidak ada ID item yang cocok. Menunggu..."):format(cur, limit))
                     task.wait(3)
                 else
                     if not fire(id) then
@@ -258,7 +308,7 @@ local function fillLoop(isActive)
                     else
                         sent[id] = true
                         sentCount += 1
-                        setStatus(("Slot kosong (%d/%d). Mengirim crate... (terkirim: %d)")
+                        setStatus(("Slot kosong (%d/%d). Mengirim... (terkirim: %d)")
                             :format(cur, limit, sentCount))
                         task.wait(tonumber(delayB.Text) or 3)
                     end
@@ -266,27 +316,32 @@ local function fillLoop(isActive)
             end
         end
     end
-    return "dihentikan"
 end
 
 --========== TOMBOL ==========
 bScan.MouseButton1Click:Connect(function()
     local ids = collectIds()
     local cur, mx = getCounter()
-    local cinfo = cur and ("\nCounter: " .. cur .. "/" .. mx) or "\nCounter: tidak ketemu"
-    setStatus("ID ditemukan: " .. #ids .. cinfo .. (#ids > 0 and ("\ncontoh: " .. ids[1]) or ""))
+    local cinfo = cur and ("Counter: " .. cur .. "/" .. mx) or "Counter: tidak ketemu"
+    if not sig then
+        setStatus("Belum ada sidik jari item.\nLakukan Put on Sale 1x manual dulu.\n" .. cinfo)
+        return
+    end
+    local fresh = 0
+    for _, i in ipairs(ids) do if not sent[i] then fresh += 1 end end
+    setStatus(("Cocok: %d dari %d objek ID (yang lain diabaikan)\nBelum terkirim: %d\n%s")
+        :format(matchedCount, totalSeen + matchedCount, fresh, cinfo))
 end)
 
 bTest.MouseButton1Click:Connect(function()
     local id = nextId()
-    if not id then setStatus("Tidak ada ID baru. Scan / isi manual."); return end
+    if not id then setStatus("Tidak ada ID item yang cocok. Scan ID dulu."); return end
     if fire(id) then
         sent[id] = true
         setStatus("Test terkirim: " .. id .. "\nCek apakah masuk marketplace.")
     end
 end)
 
--- START
 local function setRunUI(on)
     bRun.Text = on and "STOP" or "START (tunggu slot)"
     bRun.BackgroundColor3 = on and Color3.fromRGB(200, 50, 50) or Color3.fromRGB(0, 150, 70)
@@ -299,6 +354,10 @@ bRun.MouseButton1Click:Connect(function()
         return
     end
     if not template then setStatus("Template belum ada. Put on Sale 1x manual dulu."); return end
+    if not sig and idsB.Text == "" then
+        setStatus("Sidik jari item belum ada, START ditolak supaya item lain tidak ikut terjual.\nPut on Sale manual dulu.")
+        return
+    end
     running = true; startToken += 1; setRunUI(true)
     local my = startToken
     task.spawn(function()
@@ -306,7 +365,6 @@ bRun.MouseButton1Click:Connect(function()
     end)
 end)
 
--- AUTO REFILL
 local function setAutoUI(on)
     bAuto.Text = on and "AUTO REFILL: ON" or "AUTO REFILL: OFF"
     bAuto.BackgroundColor3 = on and Color3.fromRGB(0, 160, 190) or Color3.fromRGB(120, 80, 200)
@@ -319,6 +377,10 @@ bAuto.MouseButton1Click:Connect(function()
         return
     end
     if not template then setStatus("Template belum ada. Put on Sale 1x manual dulu."); return end
+    if not sig and idsB.Text == "" then
+        setStatus("Sidik jari item belum ada, AUTO REFILL ditolak supaya item lain tidak ikut terjual.\nPut on Sale manual dulu.")
+        return
+    end
     auto = true; autoToken += 1; setAutoUI(true)
     local my = autoToken
     task.spawn(function()
